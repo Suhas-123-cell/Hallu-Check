@@ -49,3 +49,8 @@ models/
 
 # ── Vendored PageIndex example PDFs (large) ──
 PageIndex/examples/documents/*.pdf
+
+# ── Test / lint caches ──
+.pytest_cache/
+.ruff_cache/
+.coverage
