@@ -2,7 +2,12 @@
 
 An exploratory prototype of a claim-level hallucination detection and correction pipeline.
 
-Hallu-Check takes any natural-language query, generates an answer using a small LLM (Llama 3.2-1B), independently retrieves factual evidence from the web, verifies **each individual claim** against that evidence using a fine-tuned DeBERTa-v3 NLI model, and — if hallucinations are found — rewrites only the incorrect claims using a stronger model (Gemini 2.5 Flash). For complex reasoning queries, a **Recursive Language Model (RLM)** decomposes multi-step problems into isolated sub-questions, solving each in a fresh context to prevent working-memory loss.
+Hallu-Check takes any natural-language query, generates an answer using a small LLM (Llama 3.2-1B), independently retrieves factual evidence from the web, verifies **each individual claim** against that evidence using a DeBERTa-v3 NLI model (fine-tune it with `train_nli.py`), and — if hallucinations are found — rewrites only the incorrect claims using a stronger model (Gemini 2.5 Flash). For complex reasoning queries, a **Recursive Language Model (RLM)** decomposes multi-step problems into isolated sub-questions, solving each in a fresh context to prevent working-memory loss.
+
+> **Status: research prototype.** The pipeline runs end to end and has unit tests for its
+> verification logic. The evaluation harness in `benchmarks/` is built, but only a 5-question
+> TruthfulQA pilot has been run (`runs/pilot/`), which is far too small to support any accuracy
+> claim. This README therefore reports no detection-rate, recall or accuracy figures.
 
 ---
 
@@ -18,16 +23,21 @@ Hallu-Check takes any natural-language query, generates an answer using a small 
 
 ### Advanced Reasoning
 - **Recursive Language Model (RLM)** — Decomposes complex queries into 2–4 atomic sub-questions, solves each in a fresh isolated context (parallel), and recomposes the final answer — reducing working-memory hallucinations in small models *(MIT RLM, arXiv 2025)*
-- **Python Execution Tool** — RLM leaves can emit `<python>` blocks for arithmetic/algebra/combinatorics; executed in a sandboxed subprocess instead of computing token-by-token
+- **Python Execution Tool** — RLM leaves can emit `<python>` blocks for arithmetic/algebra/combinatorics; run in a restricted subprocess (see [Sandbox](#-python-sandbox)) instead of computing token-by-token
 - **RAG Tool for RLM** — On FACTUAL queries, RLM leaves can emit `<rag>` blocks to query the same pre-built PageIndex tree — zero web re-scrape cost
 - **Self-Consistency Checking** — Generates multiple answers at varied temperatures and measures agreement via pairwise NLI entailment (logged only; not part of the score)
 
 ### Verification & Calibration
-- **Fine-Tuned DeBERTa-v3 NLI Model** — Trained on Multi-Genre NLI (MNLI) for deterministic claim verification (train it yourself with `train_nli.py`; no checkpoint is committed)
+- **DeBERTa-v3 NLI verifier** — Per-claim entailment / neutral / contradiction against retrieved evidence. `train_nli.py` fine-tunes it on MNLI; no checkpoint is committed. Without a checkpoint the pipeline falls back to a keyword-overlap check that can return SUPPORTED or UNVERIFIABLE but never CONTRADICTED, so contradiction detection needs the trained model
 - **Platt Scaling Calibration (not wired in)** — `nodes/calibration.py` fits logistic regression on NLI logits, but the pipeline never calls it
 - **NLI-Based Alignment Scoring** — Replaces BERTScore with entailment-based semantic alignment (catches "Modi is President" vs "Modi is PM" — BERTScore can't)
 - **Honest Uncertainty Detection** — Distinguishes "I don't know" from fabrication (zero API cost, regex-based)
 - **Route-Aware Refinement** — Factual queries get a strict evidence editor; code/logic queries get a Senior SWE tutor
+
+### Reliability
+- **Schema-validated LLM output** — The gatekeeper and the code-claim test generator request JSON constrained to a Pydantic schema (Ollama `format` / HF `response_format`), validate the reply, make one repair attempt that shows the model its validation error, then give up explicitly. There is no regex/JSON salvage.
+- **Explicit UNVERIFIABLE** — If a verifier cannot produce a trustworthy result (test generation failed, sandbox refused the code, no function found) the claim is reported UNVERIFIABLE, never SUPPORTED. If the gatekeeper cannot classify a query it routes it to FACTUAL (full verification) and returns `unclassified: true`.
+- **Query cache** — SQLite cache keyed on the normalised query (case, punctuation and stop words ignored; otherwise exact). Fuzzy matching was removed because "prime minister of India" and "prime minister of Nepal" scored 0.875 under the old 0.82 similarity threshold.
 
 ### Infrastructure
 - **Login-Wall Blocking** — Automatically skips unscrapable domains (Facebook, Instagram, etc.) and detects boilerplate content
@@ -177,9 +187,9 @@ Query: "Who is the Chief Minister of Andhra Pradesh?"
 
 ### Prerequisites
 
-- Python 3.10+
-- [HuggingFace API Token](https://huggingface.co/settings/tokens) (free)
-- [Google Gemini API Key](https://aistudio.google.com/app/apikey) (free tier)
+- Python 3.10+ (CI runs 3.11 and 3.12)
+- A small-model backend: local [Ollama](https://ollama.com) (`LLM_BACKEND=ollama`) or a [HuggingFace API token](https://huggingface.co/settings/tokens) (`LLM_BACKEND=hf`, the default)
+- A [Google Gemini API key](https://aistudio.google.com/app/apikey) for the refinement step
 
 ### Installation
 
@@ -212,9 +222,11 @@ HALLUCINATION_THRESHOLD=0.3        # Scores above this trigger refinement
 N_CONSISTENCY_SAMPLES=3            # Number of self-consistency samples
 ```
 
-### Train the NLI Model (Optional — Recommended)
+### Train the NLI Model (needed for contradiction detection)
 
 ```bash
+pip install -r requirements-train.txt
+
 # Auto-downloads MNLI from HuggingFace Hub
 python train_nli.py
 
@@ -234,11 +246,25 @@ The trained model is saved to `models/nli-deberta-v3-mnli/final/` and is automat
 uvicorn main:app --reload
 ```
 
+### Docker
+
+```bash
+docker build -t hallu-check .
+docker run --rm -p 8000:8000 --env-file .env \
+  -v "$PWD/models:/app/models" hallu-check
+```
+
+The image installs CPU-only torch and does not contain an NLI checkpoint; mount one at
+`models/nli-deberta-v3-mnli/final` (after running `train_nli.py`) or the verifier uses the
+keyword fallback. To reach Ollama on the host use `OLLAMA_URL=http://host.docker.internal:11434`.
+
 ### Interactive CLI
 
 ```bash
 python test_cli.py
 ```
+
+Illustrative session (not a measured result):
 
 ```
 ══════════════════════════════════════════════════════
@@ -289,7 +315,7 @@ curl -X POST http://localhost:8000/generate \
   "hallucination_score": 0.04,
   "hallucination_detected": false,
   "hallucination_summary": "...",
-  "verification_method": "nli",
+  "verification_method": "NLI",
   "final_answer": "..."
 }
 ```
@@ -300,44 +326,78 @@ curl -X POST http://localhost:8000/generate \
 
 ```
 hallu-check/
-├── main.py                           # FastAPI app — pipeline orchestration (v3.0)
+├── main.py                           # FastAPI app — pipeline orchestration
 ├── config.py                         # .env loader → typed constants + feature flags
-├── test_cli.py                       # Interactive CLI client
-├── requirements.txt                  # Pinned dependencies
+├── test_cli.py                       # Interactive CLI client (needs a running server)
 ├── train_nli.py                      # Fine-tune DeBERTa-v3-base on MNLI
+├── requirements.txt                  # Runtime dependencies
+├── requirements-train.txt            # + NLI training dependencies
+├── requirements-dev.txt              # Test/lint only (no torch)
+├── Dockerfile
 │
 ├── nodes/
-│   ├── gatekeeper.py                 # Node 0 — Query classification (heuristic + LLM)
-│   ├── generator.py                  # Node 1 — Llama 3.2-1B answer generation
-│   ├── self_consistency.py           # Node 1.5 — Multi-temperature consistency via NLI
+│   ├── gatekeeper.py                 # Node 0 — heuristics, then schema-validated LLM classification
+│   ├── generator.py                  # Node 1 — answer generation
+│   ├── self_consistency.py           # Node 1.5 — multi-temperature consistency via NLI
 │   ├── recursive_reasoner.py         # Node 1.5/4.5 — RLM: decompose → solve → compose
-│   ├── web_search.py                 # Nodes 2+3 — Keywords, search, scrape, C-RAG, depth-2
-│   ├── pageindex_rag.py              # Node 4 — Vectorless RAG + NLI alignment scoring
-│   ├── claim_verifier.py             # Node 5 — Claim splitting (NLTK) + NLI verification
+│   ├── web_search.py                 # Nodes 2+3 — keywords, search, scrape, C-RAG, depth-2
+│   ├── pageindex_rag.py              # Node 4 — vectorless RAG + NLI alignment scoring
+│   ├── claim_classifier.py           # Routes each claim to factual / code / math
+│   ├── claim_verifier.py             # Node 5 — claim splitting + NLI verification + scoring
+│   ├── code_claim_verifier.py        # Code claims: LLM-generated tests run in the sandbox
+│   ├── math_claim_verifier.py        # Math claims: SymPy
+│   ├── execution_verifier.py         # Execution-grounded checks for REASONING queries
 │   ├── nli_model.py                  # DeBERTa-v3 singleton — batch NLI classification
+│   ├── structured.py                 # Pydantic-validated LLM calls with one repair retry
+│   ├── query_cache.py                # Normalised-key SQLite answer cache
+│   ├── llm_client.py / local_llm.py  # Ollama / HF client switch
 │   ├── calibration.py                # Platt scaling (not called by the pipeline)
-│   ├── refiner.py                    # Node 6 — Route-aware evidence-based correction (Gemini)
-│   └── tools/
-│       └── python_exec.py            # Sandboxed Python executor for RLM computation leaves
+│   ├── refiner.py, iterative_refiner.py, surgical_corrector.py   # Node 6 — correction (Gemini)
+│   └── tools/python_exec.py          # Restricted Python executor
 │
-├── benchmarks/
-│   ├── harness.py                    # Leakage controls, flag patching, stats (CIs, McNemar, AUROC)
-│   ├── graders.py                    # Independent graders (non-pipeline NLI, non-Gemini LLM judge)
-│   ├── eval_e2e.py                   # TruthfulQA end-to-end vs. Llama / Gemini / Gemini+RAG baselines
-│   ├── eval_halueval.py              # HaluEval-QA detection (AUROC, dev-tuned threshold)
-│   ├── ablation.py                   # Pipeline ablations on a frozen web corpus
-│   ├── eval_gsm8k.py                 # GSM8K (REASONING route)
-│   └── eval_humaneval_egv.py         # HumanEval EGV (REASONING route)
-│
-├── models/
-│   └── nli-deberta-v3-mnli/          # Trained NLI model checkpoint
-│       └── final/                    # Best model + tokenizer + label mapping
-│
-├── PageIndex/                        # Vendored VectifyAI/PageIndex library
-│   └── pageindex/                    # Core: md_to_tree(), tree search, utils
-│
-└── logs/                             # Pipeline execution logs
+├── benchmarks/                       # Evaluation harness (see Evaluation)
+├── runs/pilot/                       # Outputs of the 5-question pilot
+├── tests/                            # pytest unit tests (LLMs and NLI stubbed)
+├── .github/workflows/ci.yml          # ruff + pytest
+└── PageIndex/                        # Vendored VectifyAI/PageIndex library
 ```
+
+---
+
+## 🧪 Tests
+
+```bash
+pip install -r requirements-dev.txt   # no torch or model downloads
+ruff check .
+python -m pytest -q
+```
+
+LLM clients and the NLI model are stubbed (`tests/conftest.py`), so the suite runs offline.
+It covers the claim verifier (verdicts, scoring, EGV routing, UNVERIFIABLE handling), the
+gatekeeper, structured-output validation and repair, the code-claim verifier, the query cache
+(including near-duplicate queries about different countries) and the Python sandbox (one test
+per bypass class). It does not exercise web search, PageIndex retrieval, Gemini refinement or
+a real NLI checkpoint. The same commands run in GitHub Actions.
+
+---
+
+## 🔒 Python sandbox
+
+`nodes/tools/python_exec.py` runs short snippets the small model writes. Layers:
+
+1. **Static check** — every alias in `import` / `from ... import` must be on an allowlist
+   (`math`, `fractions`, `decimal`, `statistics`, `itertools`, `functools`, `collections`,
+   `sympy`, ...); dunder attribute access, `eval`/`exec`/`compile`/`open`/`getattr`/`setattr`/
+   `__import__`, `sympify`-style string evaluators and a few frame/module-reaching attributes
+   are rejected.
+2. **Child process** — `python -I`, empty environment, temporary working directory, timeout with
+   process-group kill, rlimits (CPU, file size, open files; address space on Linux), capped output.
+3. **In the child** — restricted builtins, an allowlisting `__import__`, and an audit hook that
+   blocks process creation, sockets, ctypes, filesystem mutation and reads outside the Python
+   install tree.
+
+This is defence in depth for model-written arithmetic, not a security boundary against a
+determined attacker. Run the service in the provided container if untrusted users can reach it.
 
 ---
 
@@ -345,17 +405,17 @@ hallu-check/
 
 | Component | Model | Provider | Purpose |
 |-----------|-------|----------|---------|
-| Gatekeeper | Llama 3.2-1B-Instruct | HuggingFace API | Query classification |
+| Gatekeeper | Llama 3.2-1B-Instruct (`LLM_BACKEND=hf`) or `OLLAMA_MODEL` | HuggingFace API / Ollama | Query classification |
 | Generator | Llama 3.2-1B-Instruct | HuggingFace API | Preliminary answer |
 | RLM Reasoner | Llama 3.2-1B-Instruct | HuggingFace API | Recursive decompose/solve/compose |
 | Self-Consistency | Llama 3.2-1B-Instruct | HuggingFace API | Multi-temperature sampling |
 | Keyword Extractor | Llama 3.2-1B-Instruct | HuggingFace API | Search term distillation |
 | C-RAG Evaluator | Llama 3.2-1B-Instruct | HuggingFace API | Chunk relevance filter |
 | PageIndex Tree Search | Llama 3.2-1B-Instruct | HuggingFace API | Node selection reasoning |
-| **NLI Verifier** | **DeBERTa-v3-base** | **Local (fine-tuned)** | **Claim verification** |
+| **NLI Verifier** | **DeBERTa-v3-base** | **Local (train with `train_nli.py`)** | **Claim verification** |
 | Refiner | Gemini 2.5 Flash | Google AI Studio | Evidence-based correction |
 
-> **Design philosophy:** Llama 3.2-1B (1B params) is intentionally small — it's the "test subject" that's likely to hallucinate. DeBERTa-v3 (86M params, trained on MNLI) provides fast, deterministic NLI verification. Gemini 2.5 Flash is the "editor" that corrects hallucinations.
+> **Design philosophy:** Llama 3.2-1B (1B params) is intentionally small — it's the "test subject" that's likely to hallucinate. With `LLM_BACKEND=ollama` every small-model call uses the single model named by `OLLAMA_MODEL` instead. DeBERTa-v3 (86M params, trained on MNLI) provides deterministic NLI verification. Gemini 2.5 Flash is the "editor" that corrects hallucinations.
 
 ---
 
@@ -388,10 +448,10 @@ Query: "What is 17 × 23 + the population of France in millions?"
               └────────────────┘
 ```
 
-**Why this helps:** Llama 3.2-1B's main failure mode is working-memory loss across multi-step problems. Isolating each sub-step in its own fresh context window dramatically reduces that failure mode — at **zero extra paid API cost** (only free HuggingFace inference).
+**Intended benefit:** small models tend to lose track across multi-step problems; isolating each sub-step in a fresh context and delegating arithmetic to Python is meant to reduce that. This has not been measured here (the GSM8K runner exists in `benchmarks/eval_gsm8k.py` but has not been run at scale). Calls use the small-model backend, so there is no extra paid API cost.
 
 **Two tool modes:**
-- `<python>` — Sandboxed subprocess with math/sympy/itertools pre-imported; 5s timeout
+- `<python>` — Restricted subprocess with math/sympy/itertools pre-imported; 5s timeout
 - `<rag>` — Queries the shared PageIndex tree (FACTUAL route only); no web re-scrape
 
 ---
@@ -401,14 +461,12 @@ Query: "What is 17 × 23 + the population of France in millions?"
 No reproducible results are committed. The runners in `benchmarks/` have not yet been run at full scale
 (only a 5-question pilot), so this README makes no accuracy claim.
 
-> **Earlier numbers withdrawn.** Previous versions of this README reported
-> "98.5% TruthfulQA detection" and "73.8% HaluEval recall". Neither is valid:
-> the TruthfulQA script only checked that a known-wrong answer was *not entailed*
-> by the known-right one (no correct answers tested; an always-"hallucinated"
-> classifier scores 100%), and the HaluEval run had 48% accuracy on a balanced
-> task, flagging 78% of correct answers. The end-to-end harness that followed
-> fed TruthfulQA's gold answer to the verifier and refiner as "evidence".
-> New results will be reported only from the protocol below.
+> **Earlier results withdrawn.** Earlier versions of this repository and its slide deck reported
+> detection figures for TruthfulQA and HaluEval. They were invalid and have been removed: the
+> TruthfulQA script never tested correct answers (an always-"hallucinated" classifier would
+> have scored perfectly), the HaluEval run was near chance on a balanced task, and the first
+> end-to-end harness fed TruthfulQA's gold answer to the verifier and refiner as "evidence".
+> The harness below was rebuilt to avoid those leaks. New results will be reported only from it.
 
 **Protocol** (`benchmarks/`):
 
@@ -429,7 +487,7 @@ No reproducible results are committed. The runners in `benchmarks/` have not yet
 - **Statistics.** 95% bootstrap CIs, paired bootstrap Δ and exact McNemar tests,
   AUROC for detection, thresholds tuned on a dev split only, failures reported
   rather than scored.
-- **HaluEval caveat.** Answer length alone reaches AUROC ≈ 0.98 on HaluEval-QA,
+- **HaluEval caveat.** Answer length can be a strong shortcut on HaluEval-QA,
   so a length baseline is always reported and the length-matched subset is the
   controlled evaluation.
 
@@ -461,7 +519,8 @@ python -m benchmarks.eval_halueval report --run runs/halueval_lm
 | **Dual-model architecture** | Cheap LLM (Llama 1B) generates, DeBERTa (86M) verifies, powerful LLM (Gemini 2.5) corrects |
 | **C-RAG with auto query rewrite** | Doesn't blindly trust retrieved content — filters irrelevant chunks and retries with rewritten queries |
 | **Knowledge gap recovery** (Node 5.5) | UNVERIFIABLE claims trigger targeted supplementary searches before giving up |
-| **Python executor for RLM** | Small models hallucinate numbers; Python doesn't. Sandboxed subprocess with 5s timeout |
+| **Python executor for RLM** | Small models hallucinate numbers; Python doesn't. Import allowlist, AST checks, restricted child process with 5s timeout |
+| **Schema-validated LLM output** | A malformed reply becomes an explicit UNVERIFIABLE / unclassified result instead of being regex-salvaged into a verdict |
 | **Honest uncertainty detection** | Zero-cost regex pre-filter distinguishes "I don't know" from fabrication before calling any model |
 | **Depth-2 crawling** | Follows secondary links with strict keyword filtering for richer context without bloat |
 | **UUID-based temp files** | Concurrent-safe markdown storage for parallel pipeline runs |
@@ -479,7 +538,9 @@ python -m benchmarks.eval_halueval report --run runs/halueval_lm
 | `ddgs` | DuckDuckGo web search |
 | `httpx` + `beautifulsoup4` + `lxml` | Web scraping |
 | PageIndex (vendored) | Vectorless tree-index RAG |
-| `datasets` + `accelerate` | NLI model training (MNLI dataset) |
+| `datasets` + `accelerate` | NLI model training only (`requirements-train.txt`) |
+| `pydantic` | Request/response models and validated LLM output |
+| `pytest` + `ruff` | Tests and lint (`requirements-dev.txt`) |
 | `scikit-learn` | Platt scaling (unused) + metrics |
 | NLTK | NER + tokenization |
 | `tenacity` | Retry logic with backoff |
