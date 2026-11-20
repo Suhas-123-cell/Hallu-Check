@@ -396,7 +396,6 @@ async def _handle_factual(query: str, history: list | None = None) -> GenerateRe
         eval_result = await run_pageindex_rag_with_bertscore(md_path, query, llm_output)
         rag_output = eval_result["rag_output"]
         alignment = eval_result["alignment_score"]
-        tree = eval_result.get("tree")  # for reuse by the RLM reasoner
 
         # ── Node 4.5: RLM reasoning (DISABLED on FACTUAL route) ──────
         # RLM is designed for REASONING queries (math, logic, code) where

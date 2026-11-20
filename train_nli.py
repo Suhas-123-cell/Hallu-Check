@@ -3,9 +3,7 @@ from __future__ import annotations
 import argparse
 import logging
 import os
-import sys
 import time
-from pathlib import Path
 
 # Reduce fragmentation on small-VRAM GPUs (e.g. 8GB RTX 4060 mobile).
 # Must be set before the first CUDA allocation.
@@ -24,7 +22,6 @@ from transformers import (  # type: ignore[import-untyped]
     DebertaV2Tokenizer,
     DataCollatorWithPadding,
     Trainer,
-    TrainerCallback,
     TrainingArguments,
 )
 
@@ -455,9 +452,9 @@ def train(args: argparse.Namespace) -> None:
         )
 
     logger.info("Tokenizing datasets…")
-    tok_fn = lambda examples: tokenize_function(
-        examples, tokenizer, max_length=args.max_length
-    )
+    def tok_fn(examples):
+        return tokenize_function(examples, tokenizer, max_length=args.max_length)
+
     train_ds = train_ds.map(tok_fn, batched=True, desc="Tokenizing train")
     val_matched_ds = val_matched_ds.map(
         tok_fn, batched=True, desc="Tokenizing val_matched"

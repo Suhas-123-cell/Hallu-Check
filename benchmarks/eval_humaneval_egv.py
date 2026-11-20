@@ -299,7 +299,6 @@ def evaluate_humaneval_egv(
         prompt = sample.get("prompt", "")
         test = sample.get("test", "")
         entry_point = sample.get("entry_point", "")
-        canonical = sample.get("canonical_solution", "")
 
         if not prompt or not test or not entry_point:
             continue

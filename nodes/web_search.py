@@ -11,7 +11,6 @@ from urllib.parse import urljoin, urlparse
 
 import httpx  # type: ignore[import-untyped]
 from bs4 import BeautifulSoup, Tag  # type: ignore[import-untyped]
-from tenacity import retry, stop_after_attempt, wait_exponential  # type: ignore
 from config import (  # type: ignore
     SEARCH_MAX_RESULTS,
     generate_md_path,
@@ -19,7 +18,6 @@ from config import (  # type: ignore
 import random
 import time
 from ddgs import DDGS  # type: ignore[import-untyped]
-import nltk  # type: ignore[import-untyped]
 from nltk.chunk import ne_chunk  # type: ignore[import-untyped]
 from nltk.tokenize import word_tokenize  # type: ignore[import-untyped]
 from nltk import pos_tag  # type: ignore[import-untyped]
@@ -212,8 +210,8 @@ def _search_fallback(
 
 
 # ── LLM for keyword extraction (uses HuggingFace / Qwen) ─────────────────────
-from nodes.llm_client import make_client  # type: ignore[import-not-found]
-from config import HF_API_TOKEN, LOCAL_MODEL_ID  # type: ignore[import-not-found]
+from nodes.llm_client import make_client  # type: ignore[import-not-found]  # noqa: E402
+from config import HF_API_TOKEN, LOCAL_MODEL_ID  # type: ignore[import-not-found]  # noqa: E402
 
 
 def _hf_extract_keywords(prompt: str) -> str:

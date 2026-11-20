@@ -6,7 +6,6 @@ import random
 import time
 import textwrap
 from typing import List, Tuple
-from pathlib import Path
 from urllib.parse import urljoin
 
 import httpx  # type: ignore[import-untyped]

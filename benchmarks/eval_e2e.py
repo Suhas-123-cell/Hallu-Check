@@ -36,7 +36,6 @@ import asyncio
 import csv
 import json
 import logging
-import math
 import random
 import re
 import time
@@ -433,7 +432,7 @@ def _report_for_judge(run: Run, grades_path: Path, ref_system: str,
               for lab, i in zip(labels, ids)]
         cs = [(lab, c) for lab, c in cs if c is not None]
         if cs:
-            det["self_consistency_auroc"] = H.auroc_ci([l for l, _ in cs], [1 - c for _, c in cs])
+            det["self_consistency_auroc"] = H.auroc_ci([lab for lab, _ in cs], [1 - c for _, c in cs])
             det["self_consistency_n"] = len(cs)
     rep["detection"] = det
 

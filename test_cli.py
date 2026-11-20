@@ -135,7 +135,7 @@ def _call_summarize(history: list) -> Optional[str]:
 
 def _process_query(query: str, history: list) -> Optional[dict]:
     """Post to /generate and return the parsed JSON dict, or None on error."""
-    print(f"\n  processing pipeline (this may take 10-60 seconds)...")
+    print("\n  processing pipeline (this may take 10-60 seconds)...")
     start = time.time()
     response = None
     try:

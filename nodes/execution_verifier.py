@@ -502,7 +502,7 @@ def verify_math(
         """)
     else:
         # Try to extract computation from the query itself
-        verify_code_str = textwrap.dedent(f"""\
+        verify_code_str = textwrap.dedent("""\
             # Attempting to compute from query context
             print("CANNOT_VERIFY")
         """)

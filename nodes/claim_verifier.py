@@ -11,7 +11,6 @@ from config import (  # type: ignore[import-not-found]
     USE_NLI_MODEL,
     NLI_BATCH_SIZE,
     ENABLE_EGV,
-    ENABLE_SURGICAL_CORRECTION,
 )
 
 logger = logging.getLogger("hallu-check.claim_verifier")
@@ -517,8 +516,8 @@ def _generate_summary(verdicts: List[ClaimVerdict], score: float, method: str) -
 
     if counts.get("HONEST_UNCERTAINTY"):
         return (
-            f"The LLM honestly admitted uncertainty. "
-            f"This is NOT a hallucination — no correction needed."
+            "The LLM honestly admitted uncertainty. "
+            "This is NOT a hallucination — no correction needed."
         )
 
     if counts.get("CONTRADICTED", 0) > 0:

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import List, Optional
+from typing import Optional
 
 from nodes.local_llm import chat_completion  # type: ignore[import-not-found]
 

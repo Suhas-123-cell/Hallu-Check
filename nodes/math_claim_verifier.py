@@ -6,7 +6,7 @@ import re
 import subprocess
 import sys
 import tempfile
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Optional
 
 logger = logging.getLogger("hallu-check.math_claim_verifier")
 

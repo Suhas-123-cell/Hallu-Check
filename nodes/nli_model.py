@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import logging
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -70,7 +69,7 @@ def load_model(
         global LABEL_NAMES
         id2label = _model.config.id2label
         LABEL_NAMES = [id2label[i] for i in range(len(id2label))]
-        logger.info("NLI label mapping: %s", {i: l for i, l in enumerate(LABEL_NAMES)})
+        logger.info("NLI label mapping: %s", dict(enumerate(LABEL_NAMES)))
 
         param_count = sum(p.numel() for p in _model.parameters())
         logger.info(
