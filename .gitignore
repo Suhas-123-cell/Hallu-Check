@@ -46,3 +46,6 @@ runs/*/data_cache/
 .pyre/
 .pyre_configuration
 models/
+
+# ── Vendored PageIndex example PDFs (large) ──
+PageIndex/examples/documents/*.pdf
