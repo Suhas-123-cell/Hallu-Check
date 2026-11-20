@@ -146,10 +146,7 @@ def _run_child_unchecked(code: str, timeout: int = 5):
     import tempfile
     from nodes.tools import python_exec as pe
 
-    bootstrap = pe._BOOTSTRAP % {
-        "allowed": sorted(pe.ALLOWED_MODULES), "cpu": timeout + 1,
-        "mem": pe._MEMORY_LIMIT_BYTES, "cap": pe._CHILD_OUTPUT_CAP,
-    }
+    bootstrap = pe.bootstrap_source(timeout)
     with tempfile.TemporaryDirectory() as d:
         return subprocess.run(
             [sys.executable, "-I", "-c", bootstrap], input=code, capture_output=True,

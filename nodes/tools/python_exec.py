@@ -127,6 +127,7 @@ _ALLOWED = frozenset(%(allowed)r)
 _CPU = %(cpu)d
 _MEM = %(mem)d
 _CAP = %(cap)d
+_PREAMBLE = %(preamble)r
 
 try:
     import resource
@@ -225,7 +226,12 @@ _DROP = ("eval", "exec", "compile", "open", "input", "breakpoint", "getattr",
 _safe = {k: v for k, v in vars(builtins).items() if k not in _DROP}
 _safe["__import__"] = _safe_import
 
-_env = {"__builtins__": _safe, "__name__": "__main__"}
+# Import the preamble modules with real builtins BEFORE the audit hook is
+# installed: sympy pulls in ctypes (gmpy probe), which the hook forbids.
+_pre = {}
+exec(_PREAMBLE, _pre)
+_env = {k: v for k, v in _pre.items() if not k.startswith("__")}
+_env.update({"__builtins__": _safe, "__name__": "__main__"})
 _compiled = compile(code, "<snippet>", "exec")
 sys.addaudithook(_hook)
 exec(_compiled, _env)
@@ -249,6 +255,16 @@ class ExecResult:
         return f"[python error]\n{self.stderr.strip()[:500]}"
 
 
+def bootstrap_source(timeout: int) -> str:
+    return _BOOTSTRAP % {
+        "allowed": sorted(ALLOWED_MODULES),
+        "cpu": int(timeout) + 1,
+        "mem": _MEMORY_LIMIT_BYTES,
+        "cap": _CHILD_OUTPUT_CAP,
+        "preamble": _PREAMBLE,
+    }
+
+
 def _kill_group(proc: subprocess.Popen) -> None:
     try:
         os.killpg(proc.pid, signal.SIGKILL)
@@ -265,13 +281,7 @@ def run_python(code: str, timeout: int = _DEFAULT_TIMEOUT) -> ExecResult:
     except (ValueError, SyntaxError) as e:
         return ExecResult(ok=False, stdout="", stderr="", error=str(e), rejected=True)
 
-    full_script = _PREAMBLE + "\n# --- snippet below ---\n" + code
-    bootstrap = _BOOTSTRAP % {
-        "allowed": sorted(ALLOWED_MODULES),
-        "cpu": int(timeout) + 1,
-        "mem": _MEMORY_LIMIT_BYTES,
-        "cap": _CHILD_OUTPUT_CAP,
-    }
+    bootstrap = bootstrap_source(timeout)
 
     try:
         with tempfile.TemporaryDirectory(prefix="hallu_pyexec_") as tmpdir:
@@ -286,7 +296,7 @@ def run_python(code: str, timeout: int = _DEFAULT_TIMEOUT) -> ExecResult:
                 start_new_session=True,
             )
             try:
-                stdout, stderr = proc.communicate(full_script, timeout=timeout)
+                stdout, stderr = proc.communicate(code, timeout=timeout)
             except subprocess.TimeoutExpired:
                 _kill_group(proc)
                 proc.communicate()
