@@ -1,0 +1,15 @@
+.git
+.github
+.venv
+venv
+__pycache__
+*.pyc
+.env
+.pytest_cache
+.ruff_cache
+models
+runs
+logs
+cache/*.db
+PageIndex/examples/documents
+tests
