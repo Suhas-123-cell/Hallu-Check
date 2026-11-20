@@ -47,18 +47,18 @@ class OllamaChatClient:
         top_p: Optional[float] = None,
         stop: Optional[List[str]] = None,
         seed: Optional[int] = None,
+        response_format: Optional[Dict[str, Any]] = None,
     ) -> Any:
         options: Dict[str, Any] = {"num_ctx": OLLAMA_NUM_CTX}
         for key, value in (("num_predict", max_tokens), ("temperature", temperature),
                            ("top_p", top_p), ("stop", stop), ("seed", seed)):
             if value is not None:
                 options[key] = value
-        resp = httpx.post(
-            f"{OLLAMA_URL}/api/chat",
-            json={"model": self.model, "messages": messages or [], "stream": False,
-                  "options": options},
-            timeout=self.timeout,
-        )
+        payload: Dict[str, Any] = {"model": self.model, "messages": messages or [],
+                                   "stream": False, "options": options}
+        if response_format and response_format.get("type") == "json":
+            payload["format"] = response_format["value"]  # JSON-schema constrained decoding
+        resp = httpx.post(f"{OLLAMA_URL}/api/chat", json=payload, timeout=self.timeout)
         resp.raise_for_status()
         content = (resp.json().get("message") or {}).get("content", "")
         return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
