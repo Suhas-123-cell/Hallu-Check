@@ -848,6 +848,7 @@ def _verify_single_code_claim(
         "SUPPORTED": "SUPPORTED",
         "CONTRADICTED": "CONTRADICTED",
         "UNKNOWN": "UNVERIFIABLE",
+        "UNVERIFIABLE": "UNVERIFIABLE",
     }
 
     evidence_parts = []
@@ -858,7 +859,10 @@ def _verify_single_code_claim(
             f"expected={ft.get('expected', '?')}, "
             f"actual={ft.get('actual', '?')}"
         )
-    evidence = "; ".join(evidence_parts) if evidence_parts else "All tests passed."
+    if verdict_map.get(verdict_str, "UNVERIFIABLE") == "UNVERIFIABLE":
+        evidence = f"Not verified: {result.get('reason') or 'no test could be run'}"
+    else:
+        evidence = "; ".join(evidence_parts) if evidence_parts else "All tests passed."
 
     return ClaimVerdict(
         claim=claim,
@@ -893,6 +897,7 @@ def _verify_single_math_claim(
         "SUPPORTED": "SUPPORTED",
         "CONTRADICTED": "CONTRADICTED",
         "UNKNOWN": "UNVERIFIABLE",
+        "UNVERIFIABLE": "UNVERIFIABLE",
     }
 
     evidence = f"SymPy computed: {computed}" if computed else "Could not extract verifiable math."

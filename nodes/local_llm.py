@@ -63,3 +63,16 @@ def chat_completion(
             raise
         logger.warning("local_llm | chat completion failed: %s", str(e)[:120])
     return ""
+
+
+def structured_completion(messages: list[dict[str, str]], model_cls, max_tokens: int = 1024,
+                          temperature: float = 0.2):
+    """Schema-validated call to the local model. Raises StructuredOutputError
+    when the model's reply does not validate (after one repair attempt)."""
+    from config import LOCAL_MODEL_ID  # type: ignore[import-not-found]
+    from nodes.llm_client import OllamaChatClient, make_client  # type: ignore[import-not-found]
+    from nodes.structured import call_structured  # type: ignore[import-not-found]
+
+    client = OllamaChatClient(timeout=180) if is_available() else make_client(timeout=60)
+    return call_structured(client, messages, model_cls, model=LOCAL_MODEL_ID,
+                           max_tokens=max_tokens, temperature=temperature)
