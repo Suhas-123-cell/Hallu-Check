@@ -1,17 +1,16 @@
 from __future__ import annotations
 
-import difflib
 import logging
 import re
 import sqlite3
 import time
+import unicodedata
 from pathlib import Path
 from typing import Optional
 
 logger = logging.getLogger("hallu-check.query_cache")
 
 _DB_PATH = Path(__file__).resolve().parent.parent / "cache" / "query_cache.db"
-_SIMILARITY_THRESHOLD = 0.82   # SequenceMatcher ratio to count as "same question"
 _MAX_ENTRIES = 1000             # evict oldest entries when exceeded
 _CACHE_TTL_SECONDS = 7 * 86400 # 7 days — keeps time-sensitive facts fresh
 
@@ -27,14 +26,15 @@ _STOP_WORDS = {
 
 
 def _normalize(query: str) -> str:
-    q = query.lower().strip()
+    """Cache key: case/punctuation/stop-word-insensitive, otherwise exact.
+
+    Fuzzy matching was removed on purpose: string similarity treats
+    "Who is the PM of India?" and "Who is the PM of Nepal?" as the same
+    question, which serves a wrong cached answer."""
+    q = unicodedata.normalize("NFKC", query).casefold().strip()
     q = re.sub(r"[^\w\s]", " ", q)
     words = [w for w in q.split() if w not in _STOP_WORDS]
     return " ".join(words)
-
-
-def _similarity(a: str, b: str) -> float:
-    return difflib.SequenceMatcher(None, a, b).ratio()
 
 
 class QueryCache:
@@ -70,37 +70,26 @@ class QueryCache:
     # ── Public API ────────────────────────────────────────────────────────────
 
     def lookup(self, query: str) -> Optional[dict]:
-        """Return a cached entry if a sufficiently similar query exists, else None."""
+        """Return the cached entry whose normalised key equals the query's, else None."""
         norm = _normalize(query)
         if not norm:
             return None
 
         cutoff = time.time() - _CACHE_TTL_SECONDS
-
         with self._conn() as conn:
-            rows = conn.execute(
-                "SELECT * FROM cache WHERE created_at > ? ORDER BY last_hit_at DESC",
-                (cutoff,),
-            ).fetchall()
+            row = conn.execute(
+                "SELECT * FROM cache WHERE normalized_query = ? AND created_at > ? "
+                "ORDER BY created_at DESC LIMIT 1",
+                (norm, cutoff),
+            ).fetchone()
 
-        best_score = 0.0
-        best_row = None
-        for row in rows:
-            score = _similarity(norm, row["normalized_query"])
-            if score > best_score:
-                best_score = score
-                best_row = row
+        if row is None:
+            logger.debug("Cache MISS: %r", query[:60])
+            return None
 
-        if best_row and best_score >= _SIMILARITY_THRESHOLD:
-            logger.info(
-                "Cache HIT (similarity=%.3f): %r → %d-char cached answer",
-                best_score, query[:60], len(best_row["final_answer"]),
-            )
-            self._record_hit(best_row["id"])
-            return dict(best_row)
-
-        logger.debug("Cache MISS (best_similarity=%.3f): %r", best_score, query[:60])
-        return None
+        logger.info("Cache HIT: %r -> %d-char cached answer", query[:60], len(row["final_answer"]))
+        self._record_hit(row["id"])
+        return dict(row)
 
     def store(self, query: str, final_answer: str, hallucination_score: float,
               verification_method: str = "NLI") -> None:
@@ -111,6 +100,7 @@ class QueryCache:
 
         now = time.time()
         with self._conn() as conn:
+            conn.execute("DELETE FROM cache WHERE normalized_query = ?", (norm,))  # keep one row per key
             conn.execute("""
                 INSERT INTO cache
                     (original_query, normalized_query, final_answer,
