@@ -1,18 +1,26 @@
 from __future__ import annotations
 
-import json
 import logging
 import re
-from typing import Dict
+from typing import Dict, Literal
+
+from pydantic import BaseModel, Field
 
 from nodes.llm_client import make_client  # type: ignore[import-not-found]
+from nodes.structured import StructuredOutputError, call_structured  # type: ignore[import-not-found]
 
-from config import HF_API_TOKEN, LOCAL_MODEL_ID  # type: ignore[import-not-found]
+from config import HF_API_TOKEN, LLM_BACKEND, LOCAL_MODEL_ID  # type: ignore[import-not-found]
 
 logger = logging.getLogger("hallu-check.gatekeeper")
 
-# Valid categories — FACTUAL is the safe fallback
-_VALID_CATEGORIES = {"FACTUAL", "REASONING", "CHITCHAT"}
+class Classification(BaseModel):
+    category: Literal["FACTUAL", "REASONING", "CHITCHAT"]
+    confidence: float = Field(ge=0.0, le=1.0)
+
+
+# Returned when the LLM gives no usable classification. FACTUAL sends the query
+# through the full verification path, so a parse failure never skips checking.
+_UNCLASSIFIED = {"category": "FACTUAL", "confidence": 0.0, "unclassified": True}
 
 # ── Stage 1: Heuristic pre-classifier patterns ──────────────────────────────
 
@@ -173,8 +181,7 @@ Categories:
 - CHITCHAT: The query is a greeting, small talk, or simple conversational interaction that needs no factual or logical processing.
   Examples: "Hello!", "How are you?", "Thanks!", "Good morning"
 
-Respond with ONLY this JSON (no other text):
-{"category": "<FACTUAL|REASONING|CHITCHAT>", "confidence": <0.0-1.0>}"""
+Respond with a JSON object with fields "category" (FACTUAL, REASONING or CHITCHAT) and "confidence" (0.0-1.0)."""
 
 
 def classify_query(query: str) -> Dict[str, object]:
@@ -191,9 +198,9 @@ def classify_query(query: str) -> Dict[str, object]:
         return heuristic_result
 
     # ── Stage 2: LLM-based classification ─────────────────────────────
-    if not HF_API_TOKEN:
+    if not HF_API_TOKEN and LLM_BACKEND != "ollama":
         logger.warning("Node 0 | HF_API_TOKEN not set, defaulting to FACTUAL.")
-        return {"category": "FACTUAL", "confidence": 0.0}
+        return dict(_UNCLASSIFIED)
 
     # Truncate query for the small LLM — it doesn't need the full
     # problem statement, just enough context to classify.
@@ -203,73 +210,29 @@ def classify_query(query: str) -> Dict[str, object]:
 
     try:
         client = make_client(timeout=120)
-        response = client.chat_completion(
-            model=LOCAL_MODEL_ID,
-            messages=[
+        parsed = call_structured(
+            client,
+            [
                 {"role": "system", "content": _CLASSIFY_SYSTEM_PROMPT},
                 {"role": "user", "content": query_for_llm},
             ],
+            Classification,
+            model=LOCAL_MODEL_ID,
             max_tokens=60,
             temperature=0.1,
         )
-
-        raw = ""
-        if response.choices and response.choices[0].message.content:
-            raw = response.choices[0].message.content.strip()
-
-        if not raw:
-            logger.warning("Node 0 | Empty response from LLM, defaulting to FACTUAL.")
-            return {"category": "FACTUAL", "confidence": 0.0}
-
-        # ── Parse the JSON response ──────────────────────────────────────
-        parsed = _parse_classification(raw)
-        logger.info(
-            "Node 0 | Classification (LLM): %s (confidence: %.2f)",
-            parsed["category"],
-            parsed["confidence"],
-        )
-        return parsed
-
+    except StructuredOutputError as e:
+        logger.warning("Node 0 | No valid classification (%s), defaulting to FACTUAL.", e)
+        return dict(_UNCLASSIFIED)
     except Exception as e:
         logger.warning("Node 0 | Classification failed (%s), defaulting to FACTUAL.", e)
-        return {"category": "FACTUAL", "confidence": 0.0}
+        return dict(_UNCLASSIFIED)
 
-
-def _parse_classification(raw: str) -> Dict[str, object]:
-    # Attempt 1: Direct JSON parse
-    try:
-        parsed = json.loads(raw)
-        if isinstance(parsed, dict) and "category" in parsed:
-            category = str(parsed["category"]).upper()
-            confidence = float(parsed.get("confidence", 0.5))
-            if category in _VALID_CATEGORIES:
-                return {"category": category, "confidence": confidence}
-    except (json.JSONDecodeError, ValueError):
-        pass
-
-    # Attempt 2: Extract from markdown code block
-    json_match = re.search(r"```(?:json)?\s*(.*?)```", raw, re.DOTALL)
-    if json_match:
-        try:
-            parsed = json.loads(json_match.group(1).strip())
-            if isinstance(parsed, dict) and "category" in parsed:
-                category = str(parsed["category"]).upper()
-                confidence = float(parsed.get("confidence", 0.5))
-                if category in _VALID_CATEGORIES:
-                    return {"category": category, "confidence": confidence}
-        except (json.JSONDecodeError, ValueError):
-            pass
-
-    # Attempt 3: Regex fallback — look for category keyword in raw text
-    raw_upper = raw.upper()
-    for cat in ("CHITCHAT", "REASONING", "FACTUAL"):
-        if cat in raw_upper:
-            logger.debug("Node 0 | Extracted category via regex fallback: %s", cat)
-            return {"category": cat, "confidence": 0.4}
-
-    # Final fallback: FACTUAL is safest (triggers full verification)
-    logger.warning("Node 0 | Could not parse classification, defaulting to FACTUAL.")
-    return {"category": "FACTUAL", "confidence": 0.0}
+    logger.info(
+        "Node 0 | Classification (LLM): %s (confidence: %.2f)",
+        parsed.category, parsed.confidence,
+    )
+    return {"category": parsed.category, "confidence": parsed.confidence}
 
 
 # ── REASONING sub-classification ─────────────────────────────────────────────
