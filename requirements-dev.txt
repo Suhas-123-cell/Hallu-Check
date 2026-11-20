@@ -1,0 +1,9 @@
+# Lightweight set for tests and lint. No torch / transformers: the NLI model
+# and LLM clients are stubbed in tests/conftest.py.
+pytest>=8.0
+ruff>=0.6
+pydantic>=2.7.0
+python-dotenv>=1.0.1
+httpx>=0.27.0
+nltk>=3.8.1
+sympy>=1.13.0
