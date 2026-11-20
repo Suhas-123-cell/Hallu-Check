@@ -43,9 +43,12 @@ logger = logging.getLogger("hallu-check")
 # ── NLTK resource bootstrap ──────────────────────────────────────────────────
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
-    logger.info("Downloading NLTK punkt tokenizer…")
-    nltk.download("punkt", quiet=True)
-    nltk.download("punkt_tab", quiet=True)
+    for name in ("punkt", "punkt_tab"):
+        try:
+            nltk.data.find(f"tokenizers/{name}")
+        except LookupError:
+            logger.info("Downloading NLTK %s…", name)
+            nltk.download(name, quiet=True)
     logger.info("NLTK ready. Hallu-Check Agentic Pipeline is live.")
     yield
 
